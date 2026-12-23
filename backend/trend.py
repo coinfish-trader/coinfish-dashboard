@@ -11,8 +11,7 @@ Five conditions (all must pass to "qualify"):
 For qualified names, pull the option chain and propose a 30-60 DTE
 bull call debit spread (specific strikes, debit, max profit/risk, breakeven).
 
-IV Rank reuses the same source as the options scanner (Barchart primary,
-yfinance HV approximation fallback).
+IV Rank = IBKR 52-week IV percentile, same daily snapshot as the options scanner.
 """
 
 import time
@@ -27,22 +26,15 @@ import scanner
 from scanner import WATCHLIST, COMPANY_NAMES, _sector
 
 
-# ── IV Rank (reuse options-scanner sources) ───────────────────────────────────
+# ── IV percentile (IBKR snapshot) ───────────────────────────────────
 
 def _get_iv_rank(ticker):
-    try:
-        iv_rank, _pc, _url, _err = scanner.fetch_barchart(ticker)
-        if iv_rank is not None:
-            return round(float(iv_rank), 1), "barchart"
-    except Exception:
-        pass
-    try:
-        yf_iv, _err = scanner.fetch_iv_rank_approx(ticker)
-        if yf_iv is not None:
-            return round(float(yf_iv), 1), "yfinance_approx"
-    except Exception:
-        pass
-    return None, None
+    """IBKR 52-week IV percentile from the daily snapshot (same as options scanner)."""
+    ib = scanner.ibkr_data()
+    row = ib["d"].get(ticker)
+    if not row:
+        return None, None
+    return round(float(row[3]), 1), "ibkr"
 
 
 # ── Debit spread suggestion ───────────────────────────────────────────────────
