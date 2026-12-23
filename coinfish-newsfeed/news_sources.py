@@ -25,8 +25,10 @@ import xml.etree.ElementTree as ET
 from datetime import datetime as _dt, timedelta as _timedelta
 from zoneinfo import ZoneInfo
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from urllib.parse import quote as _quote   # ^VIX -> %5EVIX in chart URLs
 
 import requests
+from requests.adapters import HTTPAdapter
 import feedparser
 import yfinance as yf
 
@@ -47,6 +49,12 @@ NASDAQ_HEADERS = {
 YAHOO_HEADERS = {"User-Agent": "Mozilla/5.0"}
 
 _session = requests.Session()
+# gunicorn runs 2 gthread workers x 8 threads (see Procfile), and several
+# fetchers fan out further with their own ThreadPoolExecutor, so the default
+# pool of 10 per host would queue Yahoo calls against each other. Sized to
+# match rather than silently serialise.
+_session.mount("https://", HTTPAdapter(pool_connections=16, pool_maxsize=32))
+_session.mount("http://", HTTPAdapter(pool_connections=4, pool_maxsize=8))
 
 
 # ---------------------------------------------------------------------------
@@ -1175,6 +1183,136 @@ def _yf_prepost_price_retry(ticker, retries=2, base_delay=0.6):
     return None, None, last_exc
 
 
+# ---------------------------------------------------------------------------
+# Daily closes, read straight from Yahoo's chart API rather than through
+# yfinance's history() frame, because we need the response's `meta` block.
+#
+# BREAKAGE 2026-12-23. Yahoo started returning the most recent COMPLETED
+# session with a null close for every equity and ETF (indices were fine, which
+# is why the macro rows kept working while the tape, Movers, Heatmap, Sector
+# Performance and Market Cap all went blank). The existing guard only knew how
+# to drop TODAY's in-progress bar, so a finished session with a hole in it
+# sailed through, the NaN failed the close check, both retries burned their
+# backoff, and 58 tickers of that wedged the whole site (see the Procfile note
+# about worker starvation).
+#
+# The important part is what we DON'T do about it: falling back to the session
+# before the hole would compute every %-change against a two-day-old baseline
+# and look completely normal doing it. Yahoo still publishes the missing close,
+# just in meta.regularMarketPrice - and meta.regularMarketTime says which
+# session that price belongs to. So it is only used to fill a specific missing
+# bar when its stamp lands on that same date at or after the closing bell.
+# Verified across 8 symbols on 2026-12-23: every stamp was the missing session
+# at 16:00 ET. Same rule as the curve spreads and the fear ratio - a number
+# from another source is only usable once its timestamp proves it describes
+# the moment we are missing.
+# ---------------------------------------------------------------------------
+
+YAHOO_DAILY_URL = ("https://query1.finance.yahoo.com/v8/finance/chart/{ticker}"
+                   "?range={range}&interval=1d")
+
+_MARKET_CLOSE_HOUR_ET = 16
+
+
+def _yahoo_daily_closes(ticker, range_="10d", timeout=10):
+    """
+    ((rows, unfilled_holes), None) or (None, error), where rows is
+    [(date, close), ...] oldest first.
+
+    Closes that are null/NaN are dropped rather than passed on as numbers.
+    Today's bar is left in - callers decide whether a session in progress is
+    something they want (see each one).
+    """
+    try:
+        url = YAHOO_DAILY_URL.format(ticker=_quote(str(ticker)), range=range_)
+        resp = _session.get(url, headers=YAHOO_HEADERS, timeout=timeout)
+        if resp.status_code != 200:
+            return None, f"HTTP {resp.status_code}"
+        result = (resp.json().get("chart", {}).get("result") or [None])[0]
+        if not result:
+            return None, "no chart result"
+
+        stamps = result.get("timestamp") or []
+        quote = (result.get("indicators", {}).get("quote") or [{}])[0]
+        raw = list(zip(stamps, quote.get("close") or []))
+        if not raw:
+            return None, "no daily bars"
+
+        rows, missing = [], []
+        for epoch, close in raw:
+            day = _dt.fromtimestamp(epoch, _ET_ZONE).date()
+            if close is None or close != close:      # null or NaN
+                missing.append(day)
+                continue
+            rows.append((day, float(close)))
+
+        meta = result.get("meta", {})
+        meta_price = meta.get("regularMarketPrice")
+        meta_epoch = meta.get("regularMarketTime")
+        if missing and meta_price is not None and meta_epoch:
+            stamp = _dt.fromtimestamp(meta_epoch, _ET_ZONE)
+            # Only fills the exact session it is stamped with, and only once
+            # that session has actually closed.
+            if stamp.date() in missing and stamp.hour >= _MARKET_CLOSE_HOUR_ET:
+                rows.append((stamp.date(), float(meta_price)))
+                missing = [d for d in missing if d != stamp.date()]
+
+        if not rows and not missing:
+            return None, "no usable closes"
+        rows.sort(key=lambda r: r[0])
+        # Second value is the sessions still WITHOUT a close, so a caller can
+        # tell "no data" apart from "a specific session is missing" and handle
+        # the second without quietly reaching past it.
+        return (rows, sorted(set(missing))), None
+    except Exception as exc:
+        return None, str(exc)
+
+
+YAHOO_INTRADAY_URL = ("https://query1.finance.yahoo.com/v8/finance/chart/{ticker}"
+                      "?range=5d&interval=5m")
+
+
+def _yahoo_session_close(ticker, day, timeout=10):
+    """
+    Last regular-session 5-minute close on `day`, or None.
+
+    The rescue for a session that meta can't fill: once the NEXT session
+    opens, meta.regularMarketPrice describes that one instead, so the hole
+    in the day before becomes unreachable through it.
+
+    This is the closing auction's neighbour, not the official close -
+    measured 2026-12-23 across six symbols it sat 1 to 6 cents away (under
+    0.02% on every one), which is far below anything the page renders. It
+    is used only to fill a known hole, never in preference to a real close,
+    and callers get approx=True so nothing presents it as official.
+
+    Deliberately NOT a fallback to the previous session: on the day this was
+    written, Monday's close stood 4.8% from Tuesday's for NVDA, so quietly
+    reaching one session further back would have invented a -4.6% move on a
+    flat name. A missing baseline must stay missing rather than become a
+    plausible wrong one.
+    """
+    try:
+        url = YAHOO_INTRADAY_URL.format(ticker=_quote(str(ticker)))
+        resp = _session.get(url, headers=YAHOO_HEADERS, timeout=timeout)
+        if resp.status_code != 200:
+            return None
+        result = (resp.json().get("chart", {}).get("result") or [None])[0]
+        if not result:
+            return None
+        quote = (result.get("indicators", {}).get("quote") or [{}])[0]
+        last = None
+        for epoch, close in zip(result.get("timestamp") or [], quote.get("close") or []):
+            if close is None or close != close:
+                continue
+            stamp = _dt.fromtimestamp(epoch, _ET_ZONE)
+            if stamp.date() == day and stamp.hour < _MARKET_CLOSE_HOUR_ET:
+                last = float(close)
+        return last
+    except Exception:
+        return None
+
+
 def _yf_daily_close_pair_retry(ticker, retries=2, base_delay=0.6):
     """
     Today's close + the close before it, both from daily bars - used only
@@ -1187,19 +1325,14 @@ def _yf_daily_close_pair_retry(ticker, retries=2, base_delay=0.6):
     """
     last_exc = None
     for attempt in range(retries):
-        try:
-            daily = yf.Ticker(ticker).history(period="5d", interval="1d")
-            if daily is not None and len(daily) >= 2:
-                today_close = daily["Close"].iloc[-1]
-                prior_close = daily["Close"].iloc[-2]
-                if any(isinstance(v, float) and v != v for v in (today_close, prior_close)):  # NaN check
-                    last_exc = "empty daily bar"
-                else:
-                    return float(today_close), float(prior_close), None
-            else:
-                last_exc = "not enough daily history"
-        except Exception as exc:
-            last_exc = str(exc)
+        data, err = _yahoo_daily_closes(ticker, range_="5d")
+        if data:
+            rows, _ = data
+            if len(rows) >= 2:
+                return float(rows[-1][1]), float(rows[-2][1]), None
+            last_exc = "not enough daily history"
+        else:
+            last_exc = err
         time.sleep(base_delay * (attempt + 1))
     return None, None, last_exc
 
@@ -1235,27 +1368,28 @@ def _yf_prev_close_retry(ticker, retries=2, base_delay=0.6):
     last_exc = None
     today_et = _dt.now(_ET_ZONE).date()
     for attempt in range(retries):
-        try:
-            daily = yf.Ticker(ticker).history(period="10d", interval="1d")
-            if daily is not None and not daily.empty:
-                closes = daily["Close"]
-                idx = -1
-                try:
-                    stamp = daily.index[-1]
-                    bar_date = stamp.date() if hasattr(stamp, "date") else None
-                    if bar_date == today_et and len(closes) > 1:
-                        idx = -2  # today's partial bar - use the prior completed session
-                except Exception:
-                    idx = -1
-                close = closes.iloc[idx]
-                if close is None or (isinstance(close, float) and close != close):  # NaN check
-                    last_exc = "empty last daily bar"
-                else:
-                    return float(close), None
+        data, err = _yahoo_daily_closes(ticker, range_="10d")
+        if data:
+            rows, holes = data
+            # A session still in progress is not a baseline: its close is just
+            # the current price, which once made every change read 0.00%.
+            completed = [r for r in rows if r[0] != today_et]
+            open_holes = sorted(h for h in holes if h != today_et)
+
+            # If the most recent completed session is the one with the hole,
+            # the newest close we hold is older than the baseline should be.
+            # Fill that exact session or give up - never slide back a day.
+            if open_holes and (not completed or open_holes[-1] > completed[-1][0]):
+                rescued = _yahoo_session_close(ticker, open_holes[-1])
+                if rescued is not None:
+                    return float(rescued), None
+                last_exc = f"no close for {open_holes[-1]}"
+            elif completed:
+                return float(completed[-1][1]), None
             else:
-                last_exc = "empty daily history"
-        except Exception as exc:
-            last_exc = str(exc)
+                last_exc = "no completed session"
+        else:
+            last_exc = err
         time.sleep(base_delay * (attempt + 1))
     return None, last_exc
 
