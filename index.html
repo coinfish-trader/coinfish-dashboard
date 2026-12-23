@@ -568,8 +568,8 @@ thead th:hover .col-info { opacity: 1; }
       yfinance calendar (earnings dates).
       <br>
       <em><strong>IV/HV</strong> = IBKR implied vol divided by IBKR 30-day historical vol.
-      <span class="prem-strong">1.25x+</span> earns full premium points, <span class="prem-ok">1.10x to 1.25x</span> earns half.
-      <strong>IV %ile</strong> is IBKR's 52-week IV percentile and counts toward the score when it rates the stock higher than IV/HV. Earnings flagged 24 days forward; unknown dates are excluded from Top 3.
+      <span class="prem-strong">1.25x+</span> earns full premium points, <span class="prem-ok">1.10x to 1.25x</span> earns half, and under 1.00x earns none.
+      <strong>IV %ile</strong> is IBKR's 52-week IV percentile and can raise the premium points, but only when IV/HV is at least 1.00x. Earnings flagged 24 days forward; unknown dates are excluded from Top 3.
       Always verify in IBKR before trading.</em>
       <div class="source-list" id="source-list"></div>
     </div>
@@ -758,7 +758,7 @@ function renderDashboard(data) {
   lastScanTime = data.scan_time;
 
   // Header time
-  const ts = new Date(data.scan_time);
+  const ts = new Date(/Z|[+-]\d\d:\d\d$/.test(data.scan_time) ? data.scan_time : data.scan_time + 'Z');
   document.getElementById('scan-time-label').innerHTML =
     `Last scan: <span>${ts.toLocaleString()}</span>` +
     (data.data_asof ? ` · IBKR data: <span>${data.data_asof}</span>` : '');
@@ -1095,7 +1095,7 @@ function renderSqueezeSection(data) {
   document.getElementById('sq-badge').textContent = `${sq} squeezing · ${fi} fired`;
   document.getElementById('btn-sq-cached').style.display = 'inline-flex';
 
-  const ts = new Date(data.scan_time);
+  const ts = new Date(/Z|[+-]\d\d:\d\d$/.test(data.scan_time) ? data.scan_time : data.scan_time + 'Z');
 
   document.getElementById('sq-content').innerHTML = `
     <div class="table-toolbar" style="background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius);margin-bottom:12px">
@@ -1301,7 +1301,7 @@ function renderTrendSection(data) {
   const nm = data.near_miss_count || 0;
   document.getElementById('tr-badge').textContent = `${q} qualified · ${nm} near-miss`;
   document.getElementById('btn-tr-cached').style.display = 'inline-flex';
-  const ts = new Date(data.scan_time);
+  const ts = new Date(/Z|[+-]\d\d:\d\d$/.test(data.scan_time) ? data.scan_time : data.scan_time + 'Z');
 
   document.getElementById('tr-content').innerHTML = `
     <div class="table-toolbar" style="background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius);margin-bottom:12px">
@@ -1418,7 +1418,7 @@ const COL_INFO = {
     src: 'IBKR daily snapshot.' },
   iv_hv: { title: 'IV/HV: is the premium rich?',
     what: 'Implied volatility (what options are priced for) divided by historical volatility (how much the stock has actually been moving). It is the main premium check in the score.',
-    read: '1.25x or higher (green): options are priced for at least 25% more movement than the stock is delivering. Full premium points. 1.10x to 1.25x (gold): decent, half points. Under 1.10x (gray): you\'re selling at about fair price.',
+    read: '1.25x or higher (green): options are priced for at least 25% more movement than the stock is delivering. Full premium points. 1.10x to 1.25x (gold): decent, half points. 1.00x to 1.10x (gray): about fair price, so it needs a high IV %ile to score. Under 1.00x: the stock is moving more than its options are priced for, so it gets no premium points at all.',
     trade: 'This is your edge as a seller. When the market overprices movement, you collect more than the stock is likely to cost you. Watch out right before earnings: a high reading there is the market pricing the report, not free money.',
     src: 'IBKR implied volatility divided by IBKR 30-day historical volatility, from the daily snapshot.' },
   iv30: { title: 'IV30: implied volatility',
@@ -1442,7 +1442,7 @@ const COL_INFO = {
     trade: 'It picks your side. A bullish lean points to a bull put spread (sell puts below the market). A bearish lean points to a bear call spread. No lean plus rich premium is iron condor territory. Treat extreme readings as suspect: one big hedge can skew it.',
     src: 'IBKR average put and call option volume, daily snapshot. Volume, not open interest: IBKR\'s feed doesn\'t give total open interest per stock.' },
   score: { title: 'Score (out of 4)',
-    what: 'Premium points (0 to 2, from IV/HV or IV %ile, whichever is stronger) plus direction points (0 to 2, from P/C).',
+    what: 'Premium points (0 to 2, from IV/HV or IV %ile, whichever is stronger, and zero if IV/HV is under 1.00x) plus direction points (0 to 2, from P/C).',
     read: '4/4: rich premium and a clear bullish lean. 3: one of the two is only partial. 2 or less: missing premium or missing direction.',
     trade: 'A filter, not a trade signal. It narrows 50 names to the few worth opening in IBKR. Strikes, expiry and size are still your call.' },
   setup: { title: 'Setup',
