@@ -46,6 +46,29 @@ NASDAQ_HEADERS = {
     "Accept": "application/json",
 }
 
+# Nasdaq's Akamai edge began refusing us outright on 2026-12-23: plain
+# `requests` just hangs until the read timeout, which emptied the Economic
+# Calendar, Earnings, Ex-Dividend and IPO panels and cost 10s per call doing
+# it. Same shape as the FRED block (see _fred_get), but a notch stricter -
+# curl_cffi impersonating CHROME times out exactly like requests does, while
+# the Safari fingerprint gets a 200 in under a second. Verified across all
+# four calendar endpoints and five consecutive calls.
+#
+# If this starts failing again, try another impersonate target before
+# concluding the IP is blocked; on this project a dead source has three times
+# turned out to be a handshake or a header, never the address.
+NASDAQ_IMPERSONATE = "safari17_0"
+
+
+def _nasdaq_get(url, timeout=12):
+    try:
+        from curl_cffi import requests as _cffi
+        return _cffi.get(url, headers=NASDAQ_HEADERS, timeout=timeout,
+                         impersonate=NASDAQ_IMPERSONATE)
+    except ImportError:
+        return _session.get(url, headers=NASDAQ_HEADERS, timeout=timeout)
+
+
 YAHOO_HEADERS = {"User-Agent": "Mozilla/5.0"}
 
 _session = requests.Session()
@@ -659,7 +682,7 @@ def fetch_all_news_multi(tickers, max_workers=10):
 def fetch_nasdaq_dividends(date_str, timeout=10):
     url = f"https://api.nasdaq.com/api/calendar/dividends?date={date_str}"
     try:
-        resp = _session.get(url, headers=NASDAQ_HEADERS, timeout=timeout)
+        resp = _nasdaq_get(url, timeout=timeout)
         if resp.status_code != 200:
             return [], f"Nasdaq dividends HTTP {resp.status_code}"
         data = resp.json()
@@ -672,7 +695,7 @@ def fetch_nasdaq_dividends(date_str, timeout=10):
 def fetch_nasdaq_ipo_calendar(month_str, timeout=10):
     url = f"https://api.nasdaq.com/api/ipo/calendar?date={month_str}"
     try:
-        resp = _session.get(url, headers=NASDAQ_HEADERS, timeout=timeout)
+        resp = _nasdaq_get(url, timeout=timeout)
         if resp.status_code != 200:
             return {}, f"Nasdaq IPO calendar HTTP {resp.status_code}"
         data = resp.json().get("data") or {}
@@ -704,7 +727,7 @@ def fetch_nasdaq_economic_events(date_str, timeout=10):
     # this quirk - untouched pending a specific report of them being wrong.
     url = f"https://api.nasdaq.com/api/calendar/economicevents?date={date_str}"
     try:
-        resp = _session.get(url, headers=NASDAQ_HEADERS, timeout=timeout)
+        resp = _nasdaq_get(url, timeout=timeout)
         if resp.status_code != 200:
             return [], f"Nasdaq economic events HTTP {resp.status_code}"
         data = resp.json()
@@ -2725,7 +2748,7 @@ def annotate_form4_watchlist(rows, watchlist):
 def fetch_nasdaq_earnings_day(date_str, timeout=10):
     url = f"https://api.nasdaq.com/api/calendar/earnings?date={date_str}"
     try:
-        resp = _session.get(url, headers=NASDAQ_HEADERS, timeout=timeout)
+        resp = _nasdaq_get(url, timeout=timeout)
         if resp.status_code != 200:
             return [], f"Nasdaq earnings HTTP {resp.status_code}"
         data = resp.json()
