@@ -458,7 +458,7 @@ thead th:hover .col-info { opacity: 1; }
       <div class="logo-icon">🐟</div>
       <div>
         <div class="logo-text">Coinfish Options Scanner</div>
-        <div class="logo-sub">48-stock watchlist · IV/HV · IV Rank · P/C Ratio · Earnings</div>
+        <div class="logo-sub">Coinfish 50 · IV/HV · IV %ile · P/C · Earnings</div>
       </div>
     </div>
     <div class="header-right">
@@ -482,7 +482,7 @@ thead th:hover .col-info { opacity: 1; }
   <!-- ── Empty state ───────────────────────────────────────────── -->
   <div id="empty-state">
     <h2>Ready to scan</h2>
-    <p>Click <strong>Run Scan</strong> to pull live implied volatility (CBOE IV30), IV/HV, P/C ratios and earnings dates for the 48-ticker watchlist.</p>
+    <p>Click <strong>Run Scan</strong> to rank the Coinfish 50 on IBKR implied volatility, IV/HV, IV percentile, P/C and earnings dates.</p>
     <button class="btn btn-primary" onclick="startScan()">▶ Run Scan</button>
   </div>
 
@@ -490,6 +490,7 @@ thead th:hover .col-info { opacity: 1; }
   <div id="dashboard">
 
     <!-- Metric cards -->
+    <div id="stale-banner" style="display:none;margin-bottom:14px;padding:12px 16px;border-radius:var(--radius);background:var(--red-bg);border:1px solid var(--red);color:var(--text);font-size:13px"></div>
     <div class="metric-grid">
       <div class="metric-card blue">
         <div class="metric-label">Tickers Scanned</div>
@@ -525,7 +526,7 @@ thead th:hover .col-info { opacity: 1; }
     <!-- Full table -->
     <div class="section-header" style="margin-top:8px">
       <div class="section-title">All Tickers</div>
-      <div class="section-badge" id="table-count-badge">56 results</div>
+      <div class="section-badge" id="table-count-badge">50 results</div>
     </div>
     <div class="table-wrap">
       <div class="table-toolbar">
@@ -548,8 +549,8 @@ thead th:hover .col-info { opacity: 1; }
               <th data-col="iv_hv" onclick="sortBy('iv_hv')">IV/HV<i class="col-info">i</i> <span class="sort-icon">⇅</span></th>
               <th data-col="iv30" onclick="sortBy('iv30')">IV30<i class="col-info">i</i> <span class="sort-icon">⇅</span></th>
               <th data-col="hv30" onclick="sortBy('hv30')">HV30<i class="col-info">i</i> <span class="sort-icon">⇅</span></th>
-              <th data-col="iv_rank" onclick="sortBy('iv_rank')">IV Rank<i class="col-info">i</i> <span class="sort-icon">⇅</span></th>
-              <th data-col="pc_ratio" onclick="sortBy('pc_ratio')">P/C Ratio<i class="col-info">i</i> <span class="sort-icon">⇅</span></th>
+              <th data-col="iv_rank" onclick="sortBy('iv_rank')">IV %ile<i class="col-info">i</i> <span class="sort-icon">⇅</span></th>
+              <th data-col="pc_ratio" onclick="sortBy('pc_ratio')">P/C Vol<i class="col-info">i</i> <span class="sort-icon">⇅</span></th>
               <th data-col="score" class="sorted" onclick="sortBy('score')">Score<i class="col-info">i</i> <span class="sort-icon">↓</span></th>
               <th data-col="setup">Setup<i class="col-info">i</i></th>
               <th data-col="earnings">Earnings<i class="col-info">i</i></th>
@@ -563,13 +564,12 @@ thead th:hover .col-info { opacity: 1; }
 
     <!-- Sources footnote -->
     <div class="footer">
-      <strong>Data Sources:</strong> CBOE delayed quotes (IV30, 15-min delay) · yfinance price history (HV30) ·
-      CBOE option chains (P/C open interest ratio, all expirations within 60 days; left blank and unscored when data is thin) · yfinance calendar (earnings dates).
+      <strong>Data Sources:</strong> IBKR daily snapshot, refreshed each weekday morning (price, IV30, HV30, 52-week IV percentile, average put/call option volume) ·
+      yfinance calendar (earnings dates).
       <br>
-      <em><strong>IV/HV</strong> = CBOE 30-day implied vol divided by 30-session realized vol.
+      <em><strong>IV/HV</strong> = IBKR implied vol divided by IBKR 30-day historical vol.
       <span class="prem-strong">1.25x+</span> earns full premium points, <span class="prem-ok">1.10x to 1.25x</span> earns half.
-      <strong>IV Rank</strong> builds from a daily IV30 reading saved after every close; it shows once 20 readings exist
-      and counts toward the score when it is higher than IV/HV. Earnings flagged 24 days forward; unknown dates are excluded from Top 3.
+      <strong>IV %ile</strong> is IBKR's 52-week IV percentile and counts toward the score when it rates the stock higher than IV/HV. Earnings flagged 24 days forward; unknown dates are excluded from Top 3.
       Always verify in IBKR before trading.</em>
       <div class="source-list" id="source-list"></div>
     </div>
@@ -760,7 +760,13 @@ function renderDashboard(data) {
   // Header time
   const ts = new Date(data.scan_time);
   document.getElementById('scan-time-label').innerHTML =
-    `Last scan: <span>${ts.toLocaleString()}</span>`;
+    `Last scan: <span>${ts.toLocaleString()}</span>` +
+    (data.data_asof ? ` · IBKR data: <span>${data.data_asof}</span>` : '');
+  const sb = document.getElementById('stale-banner');
+  if (data.data_stale) {
+    sb.innerHTML = `⚠ IV, IV %ile and P/C are from the IBKR snapshot dated <strong>${data.data_asof || 'unknown'}</strong>, more than a trading day old. The daily refresh didn't run. Don't trade off these columns until it updates.`;
+    sb.style.display = 'block';
+  } else { sb.style.display = 'none'; }
   document.getElementById('btn-cached').style.display = 'inline-flex';
 
   // Metric cards
@@ -817,12 +823,12 @@ function renderPicks(picks) {
         <span class="pick-row-value">${p.iv30 != null ? p.iv30.toFixed(1) + '%' : '—'} / ${p.hv30 != null ? p.hv30.toFixed(1) + '%' : '—'}</span>
       </div>
       <div class="pick-row">
-        <span class="pick-row-label">IV Rank</span>
+        <span class="pick-row-label">IV %ile (52w)</span>
         <span class="pick-row-value">${rankCell(p)}</span>
       </div>
 
       <div class="pick-row">
-        <span class="pick-row-label">P/C OI Ratio</span>
+        <span class="pick-row-label">P/C Vol</span>
         <span class="pick-row-value ${pcClass(p.pc_ratio)}">${p.pc_ratio != null ? p.pc_ratio : 'N/A'}</span>
       </div>
       <div class="pick-row">
@@ -902,7 +908,7 @@ function renderTable(rows) {
       <td><span class="td-company" title="${r.company}">${r.company}</span></td>
       <td class="td-price">${r.price ? '$' + r.price.toLocaleString('en-US',{minimumFractionDigits:2}) : '<span class="na-val">—</span>'}</td>
       <td class="td-iv"><span class="${ivhvClass(r.iv_hv)}">${r.iv_hv != null ? r.iv_hv.toFixed(2) + 'x' : '<span class="na-val">—</span>'}</span></td>
-      <td>${r.iv30 != null ? r.iv30.toFixed(1) + '%' + (r.stale_date ? ` <span class="rank-build" title="CBOE was busy on this scan. Showing the last good reading from ${r.stale_date}. Re-scan in a minute for fresh data.">(prior)</span>` : '') : '<span class="na-val">—</span>'}</td>
+      <td>${r.iv30 != null ? r.iv30.toFixed(1) + '%' + (r.stale_date ? ` <span class="rank-build" title="IBKR snapshot from ${r.stale_date}">(old)</span>` : '') : '<span class="na-val">—</span>'}</td>
       <td class="vol-sub">${r.hv30 != null ? r.hv30.toFixed(1) + '%' : '—'}</td>
       <td>${rankCell(r)}</td>
       <td><span class="pc-val ${pcClass(r.pc_ratio)}">${r.pc_ratio != null ? r.pc_ratio : '<span class="na-val">—</span>'}</span></td>
@@ -987,12 +993,10 @@ function ivhvClass(v) {
   return 'prem-low';
 }
 
-const IV_RANK_MIN_DAYS = 20;
 function rankCell(r) {
   if (r.iv_rank != null)
-    return `<span class="${ivClass(r.iv_rank)}">${r.iv_rank}%</span> <span class="rank-build">(${r.iv_rank_days}d)</span>`;
-  if (r.iv30 == null) return '<span class="na-val">—</span>';
-  return `<span class="rank-build" title="IV rank shows once ${IV_RANK_MIN_DAYS} daily IV30 readings are stored">building ${r.iv_rank_days || 0}/${IV_RANK_MIN_DAYS}</span>`;
+    return `<span class="${ivClass(r.iv_rank)}">${Math.round(r.iv_rank)}%</span>`;
+  return '<span class="na-val">—</span>';
 }
 
 /* ─── Check for cached data on page load ─────────────────────────── */
@@ -1401,46 +1405,46 @@ function renderTrendCards() {
 /* ─── Column explainer pop-outs (hover a header; tap the i on touch) ─── */
 const COL_INFO = {
   ticker: { title: 'Ticker',
-    what: 'The stock symbol. The scanner watches a fixed list of 48 large, liquid names: tight bid/ask spreads and deep option chains, so you can get filled near the mid.',
+    what: 'The stock symbol. The scanner watches the Coinfish 50: large, liquid names with at least 5 in every sector, tight bid/ask spreads and deep option chains, so you can get filled near the mid.',
     read: 'Click the header to sort A to Z.',
     trade: 'Every name here is liquid enough for spreads. Liquidity is already handled; your job is picking which ones are paying.' },
   company: { title: 'Company',
     what: 'The company name, so you don\'t have to remember what every ticker is.',
     read: 'Click the header to sort A to Z.' },
   price: { title: 'Price',
-    what: 'Last trade price of the stock, from CBOE. Delayed about 15 minutes during market hours.',
-    read: 'Reference only. It doesn\'t affect the score.',
+    what: 'Stock price from the morning IBKR snapshot, not live.',
+    read: 'Reference only. It doesn\'t affect the score. Check the live price in IBKR before placing a trade.',
     trade: 'Use it to size the spread. A $5-wide spread on a $900 stock is a much tighter bet, relative to the stock\'s normal swings, than a $5-wide on a $60 stock.',
-    src: 'CBOE delayed quotes, with yfinance as a backup.' },
+    src: 'IBKR daily snapshot.' },
   iv_hv: { title: 'IV/HV: is the premium rich?',
     what: 'Implied volatility (what options are priced for) divided by historical volatility (how much the stock has actually been moving). It is the main premium check in the score.',
     read: '1.25x or higher (green): options are priced for at least 25% more movement than the stock is delivering. Full premium points. 1.10x to 1.25x (gold): decent, half points. Under 1.10x (gray): you\'re selling at about fair price.',
     trade: 'This is your edge as a seller. When the market overprices movement, you collect more than the stock is likely to cost you. Watch out right before earnings: a high reading there is the market pricing the report, not free money.',
-    src: 'IV30 from CBOE divided by HV30 from yfinance price history.' },
+    src: 'IBKR implied volatility divided by IBKR 30-day historical volatility, from the daily snapshot.' },
   iv30: { title: 'IV30: implied volatility',
-    what: 'The option market\'s expected yearly move for the stock, blended to a 30-day horizon. Same measure as IBKR\'s "Opt. Implied Volatility."',
+    what: 'The option market\'s expected yearly move for the stock, blended to a 30-day horizon. This is IBKR\'s "Opt. Implied Volatility."',
     read: '30% means options are priced for about a 30% move over a year, roughly 8.7% over the next 30 days (one standard deviation). Higher IV means bigger premiums, but also a stock the market thinks can move more.',
-    trade: 'A high IV30 by itself isn\'t an edge. A naturally wild stock always has high IV. Compare it to HV30 (the IV/HV column) or to its own history (IV Rank) to know whether it\'s expensive.',
-    src: 'CBOE IV30 index for each stock. About 15 minutes delayed.' },
+    trade: 'A high IV30 by itself isn\'t an edge. A naturally wild stock always has high IV. Compare it to HV30 (the IV/HV column) or to its own past year (IV %ile) to know whether it\'s expensive.',
+    src: 'IBKR daily snapshot, the same number as on your IBKR option chain.' },
   hv30: { title: 'HV30: realized volatility',
-    what: 'How much the stock has actually moved over the last 30 trading sessions, annualized so it compares directly to IV30.',
+    what: 'How much the stock has actually moved over the last 30 days, annualized so it compares directly to IV30.',
     read: 'This is what the stock is really doing. If IV30 is well above HV30, options are pricing in more movement than the stock has been delivering.',
-    trade: 'Think of HV30 as the stock\'s recent speed limit. If you sell a spread priced for 35% volatility on a stock moving at 20%, the odds lean your way.',
-    src: 'Daily closes from yfinance: standard deviation of the last 30 daily returns, times the square root of 252.' },
-  iv_rank: { title: 'IV Rank: expensive vs. its own history?',
-    what: 'Where today\'s IV30 sits between its lowest and highest reading in the stored history. 0 means the cheapest options have been, 100 means the most expensive.',
-    read: 'Above 50 (green): premium is rich for this stock. Full points. 35 to 50 (gold): half points. Under 35 (gray): options are cheap compared with their normal level. The number in brackets is how many days of history it\'s based on. Short history means a rough read.',
+    trade: 'Think of HV30 as the stock\'s recent speed limit. If you sell a spread priced for 35% volatility on a stock moving at 20%, the odds lean your way. After a crash or a huge move, HV jumps and IV/HV drops below 1, even when IV %ile is high.',
+    src: 'IBKR 30-day historical volatility, daily snapshot.' },
+  iv_rank: { title: 'IV %ile: expensive vs. its past year?',
+    what: 'IBKR\'s 52-week IV percentile: the share of the past year\'s trading days when implied volatility was lower than today. 0 means options are the cheapest they\'ve been all year, 100 the most expensive.',
+    read: 'Above 50 (green): premium is rich for this stock. Full points. 35 to 50 (gold): half points. Under 35 (gray): options are cheap compared with their normal level.',
     trade: 'Higher is better for you. Expensive premium tends to drift back down while you hold the spread, which helps you. Ignore it around earnings: it spikes just before a report and crashes to near 0 right after.',
-    src: 'The scanner saves every ticker\'s CBOE IV30 after each close, building toward a full year of history.' },
-  pc_ratio: { title: 'P/C OI Ratio: which side is the crowd on?',
-    what: 'Put open interest divided by call open interest, for every expiration in the next 60 days. Open interest is contracts still held, not just traded today.',
-    read: 'Under 0.70 (green): more calls than puts held, so positioning leans bullish. Over 1.0 (red): more puts, leaning bearish or heavily hedged. 0.70 to 1.0: no clear lean. Blank means the data was thin, and it scores 0.',
-    trade: 'It picks your side. A bullish lean points to a bull put spread (sell puts below the market). A bearish lean points to a bear call spread. No lean plus rich premium is iron condor territory. Treat extreme readings as suspect: one big institutional hedge can skew it.',
-    src: 'CBOE full option chain open interest, expirations 1 to 60 days out.' },
+    src: 'IBKR 52-week IV percentile, the same as "52W IV Rank / %" on your IBKR chain (the second number).' },
+  pc_ratio: { title: 'P/C Vol: which side is the crowd on?',
+    what: 'Average daily put volume divided by average daily call volume across all of the stock\'s options. It shows which side traders have been buying lately.',
+    read: 'Under 0.70 (green): call buying dominates, so flow leans bullish. Over 1.0 (red): put buying dominates, leaning bearish or heavy hedging. 0.70 to 1.0: no clear lean.',
+    trade: 'It picks your side. A bullish lean points to a bull put spread (sell puts below the market). A bearish lean points to a bear call spread. No lean plus rich premium is iron condor territory. Treat extreme readings as suspect: one big hedge can skew it.',
+    src: 'IBKR average put and call option volume, daily snapshot. Volume, not open interest: IBKR\'s feed doesn\'t give total open interest per stock.' },
   score: { title: 'Score (out of 4)',
     what: 'Premium points (0 to 2, from IV/HV or IV Rank, whichever is stronger) plus direction points (0 to 2, from P/C).',
     read: '4/4: rich premium and a clear bullish lean. 3: one of the two is only partial. 2 or less: missing premium or missing direction.',
-    trade: 'A filter, not a trade signal. It narrows 48 names to the few worth opening in IBKR. Strikes, expiry and size are still your call.' },
+    trade: 'A filter, not a trade signal. It narrows 50 names to the few worth opening in IBKR. Strikes, expiry and size are still your call.' },
   setup: { title: 'Setup',
     what: 'The trade the score points to.',
     read: 'Bull put spread: rich premium and a bullish lean. Bear call spread: rich premium and a bearish lean. High IV / neutral: rich premium, no lean (iron condor candidate, or wait). Watch: premium isn\'t rich enough yet.',
