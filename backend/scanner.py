@@ -27,10 +27,10 @@ WATCHLIST = [
     "XOM", "CVX", "OXY", "COP", "SLB",
     # Healthcare (5)
     "LLY", "ABBV", "JNJ", "MRK", "UNH",
-    # Consumer (9)
-    "COST", "HD", "WMT", "MCD", "LOW", "NKE", "DIS", "SBUX", "TGT",
-    # Industrials / Transport / Travel (7)
-    "BA", "GE", "HON", "CAT", "UBER", "GM", "ABNB",
+    # Consumer (11)
+    "COST", "HD", "WMT", "MCD", "LOW", "NKE", "DIS", "SBUX", "TGT", "GM", "ABNB",
+    # Industrials / Defense / Transport (5)
+    "BA", "GE", "HON", "CAT", "UBER",
 ]
 
 COMPANY_NAMES = {
@@ -60,8 +60,8 @@ SECTORS = {
     "Financials":  ["JPM", "BAC", "GS", "AXP", "SCHW", "MS", "WFC", "C", "V", "MA", "PYPL"],
     "Energy":      ["XOM", "CVX", "OXY", "COP", "SLB"],
     "Healthcare":  ["LLY", "ABBV", "JNJ", "MRK", "UNH"],
-    "Consumer":    ["COST", "HD", "WMT", "MCD", "LOW", "NKE", "DIS", "SBUX", "TGT"],
-    "Industrials": ["BA", "GE", "HON", "CAT", "UBER", "GM", "ABNB"],
+    "Consumer":    ["COST", "HD", "WMT", "MCD", "LOW", "NKE", "DIS", "SBUX", "TGT", "GM", "ABNB"],
+    "Industrials": ["BA", "GE", "HON", "CAT", "UBER"],
 }
 
 # Coinfish 50 rule check. Logs loudly instead of crashing the server.
@@ -99,6 +99,7 @@ CBOE_QUOTE_URL = "https://cdn.cboe.com/api/global/delayed_quotes/quotes/{sym}.js
 IV_RANK_MIN_DAYS = 20
 
 # IV/HV thresholds (premium points)
+IVHV_FLOOR  = 1.00   # below this, no premium points at all
 IVHV_STRONG = 1.25   # +2
 IVHV_OK     = 1.10   # +1
 
@@ -511,7 +512,13 @@ def fetch_earnings_status(ticker):
 
 
 def premium_points(iv_hv, iv_rank):
-    """Premium richness: best of IV/HV and IV rank (when available). 0-2."""
+    """
+    Premium richness, 0-2: best of IV/HV and 52-week IV percentile.
+    Floor: IV/HV under IVHV_FLOOR scores 0 no matter how high the percentile,
+    because the stock is moving more than its options are priced for.
+    """
+    if iv_hv is not None and iv_hv < IVHV_FLOOR:
+        return 0
     pts = 0
     if iv_hv is not None:
         if iv_hv >= IVHV_STRONG:
