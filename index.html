@@ -474,7 +474,7 @@ thead th:hover .col-info { opacity: 1; }
 
   <!-- ── Progress ──────────────────────────────────────────────── -->
   <div id="progress-wrap">
-    <div class="progress-label">Scanning <b id="prog-completed">0</b> / <b id="prog-total">56</b> tickers…</div>
+    <div class="progress-label">Scanning <b id="prog-completed">0</b> / <b id="prog-total">50</b> tickers…</div>
     <div class="progress-bar-track"><div class="progress-bar-fill" id="prog-fill"></div></div>
     <div class="progress-tickers" id="prog-ticker-label"></div>
   </div>
@@ -594,7 +594,7 @@ thead th:hover .col-info { opacity: 1; }
     <!-- Progress -->
     <div id="sq-progress-wrap">
       <div class="progress-label">
-        Scanning <b id="sq-prog-done">0</b> / <b id="sq-prog-total">56</b> tickers…
+        Scanning <b id="sq-prog-done">0</b> / <b id="sq-prog-total">50</b> tickers…
       </div>
       <div class="progress-bar-track">
         <div class="progress-bar-fill sq-prog-fill" id="sq-prog-fill"></div>
@@ -639,7 +639,7 @@ thead th:hover .col-info { opacity: 1; }
 
     <div id="tr-progress-wrap" style="display:none;background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius);padding:14px 18px;margin-bottom:14px">
       <div class="progress-label">
-        Scanning <b id="tr-prog-done">0</b> / <b id="tr-prog-total">56</b> tickers…
+        Scanning <b id="tr-prog-done">0</b> / <b id="tr-prog-total">50</b> tickers…
       </div>
       <div class="progress-bar-track">
         <div class="progress-bar-fill tr-prog-fill" id="tr-prog-fill"></div>
@@ -651,7 +651,7 @@ thead th:hover .col-info { opacity: 1; }
       <div class="table-wrap">
         <div class="sq-not-scanned">
           <h3>Trend scanner not yet run</h3>
-          <p>Screens for: price &gt; 50 EMA · 9 EMA &gt; 21 EMA · MACD bullish · Force Index positive · IV Rank &lt; 50. Qualified names get a suggested 30–60 DTE bull call debit spread.</p>
+          <p>Screens for: price &gt; 50 EMA · 9 EMA &gt; 21 EMA · MACD bullish · Force Index positive · IV %ile &lt; 50. Qualified names get a suggested 30–60 DTE bull call debit spread.</p>
         </div>
       </div>
     </div>
@@ -659,7 +659,7 @@ thead th:hover .col-info { opacity: 1; }
     <div class="footer" style="margin-top:10px">
       <strong>Trend method:</strong>
       All five must pass to qualify. Strikes are a starting point (buy ~ATM call, sell ~5% OTM, 30–60 DTE),
-      priced off the current chain via yfinance. Bid/ask can be stale — confirm live pricing in TastyTrade before placing.
+      priced off the current chain via yfinance. Bid/ask can be stale — confirm live pricing in IBKR before placing.
     </div>
 
   </div><!-- /trend-section -->
@@ -1384,7 +1384,7 @@ function renderTrendCards() {
           ${_trCheck(c.ema9_above_ema21, '9 EMA &gt; 21 EMA', '')}
           ${_trCheck(c.macd_bullish, 'MACD bullish', '')}
           ${_trCheck(c.efi_positive, 'Force Index +', '')}
-          ${_trCheck(c.iv_below_50, 'IV Rank &lt; 50', ivVal)}
+          ${_trCheck(c.iv_below_50, 'IV %ile &lt; 50', ivVal)}
         </div>
         ${_trSpreadBox(r.spread)}
       </div>`;
@@ -1442,7 +1442,7 @@ const COL_INFO = {
     trade: 'It picks your side. A bullish lean points to a bull put spread (sell puts below the market). A bearish lean points to a bear call spread. No lean plus rich premium is iron condor territory. Treat extreme readings as suspect: one big hedge can skew it.',
     src: 'IBKR average put and call option volume, daily snapshot. Volume, not open interest: IBKR\'s feed doesn\'t give total open interest per stock.' },
   score: { title: 'Score (out of 4)',
-    what: 'Premium points (0 to 2, from IV/HV or IV Rank, whichever is stronger) plus direction points (0 to 2, from P/C).',
+    what: 'Premium points (0 to 2, from IV/HV or IV %ile, whichever is stronger) plus direction points (0 to 2, from P/C).',
     read: '4/4: rich premium and a clear bullish lean. 3: one of the two is only partial. 2 or less: missing premium or missing direction.',
     trade: 'A filter, not a trade signal. It narrows 50 names to the few worth opening in IBKR. Strikes, expiry and size are still your call.' },
   setup: { title: 'Setup',
