@@ -14,7 +14,7 @@ import yfinance as yf
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from scanner import WATCHLIST, COMPANY_NAMES, _sector
+from scanner import WATCHLIST, COMPANY_NAMES, _sector, fill_missing_close
 
 
 # ── TTM Squeeze calculation ────────────────────────────────────────────────────
@@ -47,6 +47,7 @@ def calc_squeeze(ticker: str) -> dict:
         # NaN OHLC, otherwise .iloc[-1] lands on an empty bar and the scan
         # reports no squeeze/momentum data for every ticker.
         if df is not None:
+            df = fill_missing_close(ticker, df)
             df = df.dropna(subset=["Close", "High", "Low"])
 
         if df is None or len(df) < 25:

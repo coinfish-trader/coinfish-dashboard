@@ -277,6 +277,36 @@ def _record_all_iv30_cboe_retired():
     return len(readings)
 
 
+def fill_missing_close(ticker, df):
+    """
+    Yahoo sometimes returns the latest COMPLETED session with blank prices.
+    Fill it from Yahoo's closing print, only if the print's timestamp proves it
+    belongs to that session. Otherwise raise: never fall back a day silently.
+    """
+    if df is None or df.empty or not np.isnan(float(df["Close"].iloc[-1])):
+        return df
+    from zoneinfo import ZoneInfo
+    et = ZoneInfo("America/New_York")
+    missing = df.index[-1].date()
+    now = datetime.now(et)
+    if missing == now.date() and now.hour < 16:
+        return df.iloc[:-1]          # today's bar just isn't populated yet
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?range=5d&interval=1d"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        meta = json.load(r)["chart"]["result"][0]["meta"]
+    ts = datetime.fromtimestamp(meta["regularMarketTime"], et)
+    if ts.date() != missing or ts.hour < 16:
+        raise ValueError(f"Yahoo has no close for {missing}")
+    df = df.copy()
+    close = float(meta["regularMarketPrice"])
+    i = df.index[-1]
+    df.loc[i, "Close"] = close
+    df.loc[i, "High"]  = max(close, float(meta.get("regularMarketDayHigh") or close))
+    df.loc[i, "Low"]   = min(close, float(meta.get("regularMarketDayLow") or close))
+    return df
+
+
 def fetch_hv30(t):
     """30-session realized vol, annualized, in percent (matches IBKR HV window). Completed sessions only."""
     hist = t.history(period="3mo", auto_adjust=True)

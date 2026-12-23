@@ -23,7 +23,7 @@ from datetime import datetime, date
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import scanner
-from scanner import WATCHLIST, COMPANY_NAMES, _sector
+from scanner import WATCHLIST, COMPANY_NAMES, _sector, fill_missing_close
 
 
 # ── IV percentile (IBKR snapshot) ───────────────────────────────────
@@ -155,6 +155,7 @@ def compute_trend(ticker: str) -> dict:
 
         # Drop the in-progress / unsettled trailing bar with NaN OHLC.
         if df is not None:
+            df = fill_missing_close(ticker, df)
             df = df.dropna(subset=["Close", "High", "Low"])
 
         if df is None or len(df) < 55:
