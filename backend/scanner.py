@@ -13,15 +13,20 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import yfinance as yf
 
 
+# ---------------------------------------------------------------------------
+# THE COINFISH 50
+# Rules: exactly 50 names, at least 5 in every sector (enforced by the check
+# below SECTORS). Large, liquid, optionable US stocks only.
+# ---------------------------------------------------------------------------
 WATCHLIST = [
     # Technology (13)
     "NVDA", "AMD", "AAPL", "AMZN", "GOOGL", "META", "MSFT", "NFLX", "ORCL", "AVGO", "TSLA", "CRM", "MU",
     # Financials (11)
     "JPM", "BAC", "GS", "AXP", "SCHW", "MS", "WFC", "C", "V", "MA", "PYPL",
-    # Energy (4)
-    "XOM", "CVX", "OXY", "COP",
-    # Healthcare (4)
-    "LLY", "ABBV", "JNJ", "MRK",
+    # Energy (5)
+    "XOM", "CVX", "OXY", "COP", "SLB",
+    # Healthcare (5)
+    "LLY", "ABBV", "JNJ", "MRK", "UNH",
     # Consumer (9)
     "COST", "HD", "WMT", "MCD", "LOW", "NKE", "DIS", "SBUX", "TGT",
     # Industrials / Transport / Travel (7)
@@ -38,9 +43,9 @@ COMPANY_NAMES = {
     "SCHW": "Charles Schwab", "AXP": "American Express",
     "GS": "Goldman Sachs", "PYPL": "PayPal Holdings",
     "XOM": "ExxonMobil", "CVX": "Chevron Corp",
-    "OXY": "Occidental Petroleum", "COP": "ConocoPhillips",
+    "OXY": "Occidental Petroleum", "COP": "ConocoPhillips", "SLB": "SLB (Schlumberger)",
     "MRK": "Merck & Co", "JNJ": "Johnson & Johnson",
-    "ABBV": "AbbVie Inc", "LLY": "Eli Lilly",
+    "ABBV": "AbbVie Inc", "LLY": "Eli Lilly", "UNH": "UnitedHealth Group",
     "WMT": "Walmart Inc", "NKE": "Nike Inc", "DIS": "Walt Disney Co",
     "SBUX": "Starbucks Corp", "HD": "Home Depot", "TGT": "Target Corp",
     "LOW": "Lowe's Companies", "COST": "Costco Wholesale", "MCD": "McDonald's Corp",
@@ -53,11 +58,27 @@ COMPANY_NAMES = {
 SECTORS = {
     "Tech":        ["NVDA", "AMD", "AAPL", "AMZN", "GOOGL", "META", "MSFT", "NFLX", "ORCL", "AVGO", "TSLA", "CRM", "MU"],
     "Financials":  ["JPM", "BAC", "GS", "AXP", "SCHW", "MS", "WFC", "C", "V", "MA", "PYPL"],
-    "Energy":      ["XOM", "CVX", "OXY", "COP"],
-    "Healthcare":  ["LLY", "ABBV", "JNJ", "MRK"],
+    "Energy":      ["XOM", "CVX", "OXY", "COP", "SLB"],
+    "Healthcare":  ["LLY", "ABBV", "JNJ", "MRK", "UNH"],
     "Consumer":    ["COST", "HD", "WMT", "MCD", "LOW", "NKE", "DIS", "SBUX", "TGT"],
     "Industrials": ["BA", "GE", "HON", "CAT", "UBER", "GM", "ABNB"],
 }
+
+# Coinfish 50 rule check. Logs loudly instead of crashing the server.
+WATCHLIST_SIZE = 50
+SECTOR_MIN = 5
+_wl_problems = []
+if len(WATCHLIST) != WATCHLIST_SIZE or len(set(WATCHLIST)) != len(WATCHLIST):
+    _wl_problems.append(f"watchlist has {len(set(WATCHLIST))} unique names, needs {WATCHLIST_SIZE}")
+for _s, _t in SECTORS.items():
+    if len(_t) < SECTOR_MIN:
+        _wl_problems.append(f"{_s} has {len(_t)} names, needs {SECTOR_MIN}+")
+if set(t for v in SECTORS.values() for t in v) != set(WATCHLIST):
+    _wl_problems.append("SECTORS and WATCHLIST don't match")
+if [t for t in WATCHLIST if t not in COMPANY_NAMES]:
+    _wl_problems.append("missing company names")
+for _p in _wl_problems:
+    print(f"[coinfish-50] RULE BROKEN: {_p}", flush=True)
 
 
 # ---------------------------------------------------------------------------
@@ -236,7 +257,11 @@ def _parse_cboe_header(d):
 
 
 def record_all_iv30():
-    """Pull IV30 for the whole watchlist and store it. Used by the daily recorder."""
+    """Retired: CBOE blocks automated requests (403). IV now comes from IBKR."""
+    return 0
+
+
+def _record_all_iv30_cboe_retired():
     readings = {}
     def _one(tk):
         try:
@@ -269,6 +294,55 @@ def fetch_hv30(t):
     if len(log_ret) < 20:
         return None
     return float(log_ret.std() * math.sqrt(252) * 100.0)
+
+
+# ---------------------------------------------------------------------------
+# IBKR data (replaces CBOE, which started returning 403 in Nov 2026)
+#
+# A daily job pulls a snapshot for every ticker from the IBKR connector and
+# stores it as compact JSON in the IBKR_VOL Railway variable:
+#   {"asof":"YYYY-MM-DD","d":{TICKER:[price, iv%, hv%, iv_pctl_52w%, avg_call_vol, avg_put_vol]}}
+# IV = IBKR "Opt. Implied Volatility" (30-day), HV = IBKR 30-day historical vol,
+# percentile = IBKR 52-week IV percentile, P/C = average put vs call option volume.
+# ---------------------------------------------------------------------------
+IBKR_CONIDS = {
+    "NVDA": 4815747, "AMD": 4391, "AAPL": 265598, "AMZN": 3691937, "GOOGL": 208813719,
+    "META": 107113386, "MSFT": 272093, "NFLX": 15124833, "ORCL": 272800, "AVGO": 313130367,
+    "TSLA": 76792991, "CRM": 29624264, "MU": 9939,
+    "JPM": 1520593, "BAC": 10098, "GS": 4627828, "AXP": 4721, "SCHW": 11905, "MS": 2841574,
+    "WFC": 10375, "C": 87335484, "V": 49462172, "MA": 38685693, "PYPL": 199169591,
+    "XOM": 895178251, "CVX": 5684, "OXY": 10880, "COP": 10885, "SLB": 12200,
+    "LLY": 9160, "ABBV": 118089500, "JNJ": 8719, "MRK": 70101545, "UNH": 13272,
+    "COST": 272997, "HD": 7930, "WMT": 13824, "MCD": 9408, "LOW": 9199, "NKE": 10291,
+    "DIS": 6459, "SBUX": 274105, "TGT": 6437,
+    "BA": 4762, "GE": 498843743, "HON": 892744244, "CAT": 5437, "UBER": 365207014,
+    "GM": 80986742, "ABNB": 459530964,
+}
+
+
+def _business_days_between(a, b):
+    n, d = 0, a
+    while d < b:
+        d += timedelta(days=1)
+        if d.weekday() < 5:
+            n += 1
+    return n
+
+
+def ibkr_data():
+    """Parsed IBKR_VOL plus a staleness flag (older than 1 business day)."""
+    try:
+        raw = json.loads(os.environ.get("IBKR_VOL") or "{}")
+    except Exception:
+        raw = {}
+    asof = raw.get("asof")
+    stale = True
+    if asof:
+        try:
+            stale = _business_days_between(date.fromisoformat(asof), date.today()) > 1
+        except Exception:
+            pass
+    return {"asof": asof, "d": raw.get("d") or {}, "stale": stale}
 
 
 def _sector(ticker):
@@ -469,81 +543,37 @@ def scan_ticker(ticker):
 
     t = yf.Ticker(ticker)
 
-    # One CBOE chain request: IV30, price and open interest
-    chain = None
-    stale = None
-    session = None
-    try:
-        chain = fetch_cboe_chain(ticker)
-    except Exception as exc:
-        stale = _cboe_last_load().get(ticker)
-        if stale:
-            result["errors"].append(f"CBOE busy ({exc}); showing last good reading from {stale.get('session_date')}")
-        else:
-            result["errors"].append(f"CBOE chain unavailable: {exc}")
-
-    if chain is not None:
-        try:
-            q = _parse_cboe_header(chain)
-            session = q["session_date"]
-            result["iv30"]      = round(q["iv30"], 1)
-            result["iv_source"] = "cboe_iv30"
-            result["price"]     = round(q["price"], 2) if q["price"] else None
-            result["sources"].append(f"CBOE IV30 ({q['session_date']})")
-            record_iv_readings({ticker: (q["session_date"], q["iv30"])})
-        except Exception as exc:
-            result["errors"].append(f"CBOE IV30 unavailable: {exc}")
-    elif stale:
-        result["iv30"]       = stale.get("iv30")
-        result["iv_source"]  = "cboe_iv30_stale"
-        result["price"]      = stale.get("price")
-        result["stale_date"] = stale.get("session_date")
-        result["sources"].append(f"CBOE IV30, prior reading ({stale.get('session_date')})")
-
-    if result["price"] is None:
+    # IV, HV, 52-week IV percentile and P/C from the daily IBKR snapshot
+    ib = ibkr_data()
+    row = ib["d"].get(ticker)
+    if row:
+        price, iv, hv, pctl, avg_c, avg_p = row
+        result["price"]     = price
+        result["iv30"]      = iv
+        result["hv30"]      = hv
+        result["iv_rank"]   = pctl          # IBKR 52-week IV percentile
+        result["iv_source"] = "ibkr"
+        result["data_asof"] = ib["asof"]
+        if hv:
+            result["iv_hv"] = round(iv / hv, 2)
+        if avg_c:
+            result["pc_ratio"]  = round(avg_p / avg_c, 2)
+            result["pc_source"] = "ibkr_avg_option_volume"
+        result["sources"].append(f"IBKR snapshot ({ib['asof']})")
+        if ib["stale"]:
+            result["stale_date"] = ib["asof"]
+            result["errors"].append(f"IBKR data is from {ib['asof']}; refresh pending")
+    else:
+        result["errors"].append("No IBKR data for this ticker yet")
         try:
             p = _get_price(t)
             if p:
                 result["price"] = round(p, 2)
+            hv = fetch_hv30(t)
+            if hv:
+                result["hv30"] = round(hv, 1)
         except Exception:
             pass
-
-    # 30-day realized vol and IV/HV
-    try:
-        hv = fetch_hv30(t)
-        if hv:
-            result["hv30"] = round(hv, 1)
-            if result["iv30"]:
-                result["iv_hv"] = round(result["iv30"] / hv, 2)
-    except Exception as exc:
-        result["errors"].append(f"HV30 unavailable: {exc}")
-
-    # IV rank from stored IV30 history
-    if result["iv30"] is not None:
-        rank, n = iv_rank_from_history(ticker, result["iv30"])
-        result["iv_rank"]      = rank
-        result["iv_rank_days"] = n
-
-    # P/C open interest ratio from CBOE chain (expirations 1-60 DTE)
-    if chain is not None:
-        pc, pc_err, pc_oi = pc_ratio_from_chain(chain.get("options") or [])
-        if result["iv30"] is not None:
-            _cboe_last_save(ticker, {
-                "iv30": result["iv30"], "price": result["price"],
-                "pc_ratio": pc, "pc_oi": pc_oi,
-                "session_date": session,
-            })
-    elif stale:
-        pc, pc_err, pc_oi = stale.get("pc_ratio"), None, stale.get("pc_oi") or 0
-    else:
-        pc, pc_err, pc_oi = None, "P/C skipped: CBOE chain unavailable", 0
-    result["pc_oi"] = pc_oi
-    if pc is not None:
-        result["pc_ratio"]  = pc
-        result["pc_source"] = "cboe_oi_60d"
-        result["sources"].append(f"CBOE open interest, expirations within {PC_MAX_DTE}d ({ticker})")
-    else:
-        result["errors"].append(pc_err or "P/C ratio unavailable")
 
     earn_date, earn_status = fetch_earnings_status(ticker)
     result["earnings_date"]   = earn_date
@@ -612,6 +642,8 @@ def run_full_scan(progress_cb=None):
         "vol_crushed_count":       vol_crushed,
         "earn_date_unknown_count": earn_date_unknown,
         "eligible_count":          eligible,
+        "data_asof":               ibkr_data()["asof"],
+        "data_stale":              ibkr_data()["stale"],
         "iv_rank_days":            rank_days,
         "iv_rank_min_days":        IV_RANK_MIN_DAYS,
         "ivhv_strong":             IVHV_STRONG,
