@@ -2189,6 +2189,83 @@ HY_OAS_SERIES = "BAMLH0A0HYM2"   # ICE BofA US High Yield Index OAS, in percent
 IG_OAS_SERIES = "BAMLC0A0CM"     # ICE BofA US Corporate (investment grade) OAS
 
 
+# ---------------------------------------------------------------------------
+# Monthly macro - the slow-moving prints, kept deliberately OUT of the live
+# Macro Snapshot. Everything in that panel ticks daily or faster; a number
+# that is identical for thirty days sitting beside it just teaches the eye to
+# skip that corner of the screen. These get their own strip, where the useful
+# thing is the twelve-month shape rather than the latest figure.
+#
+# Conference Board Consumer Confidence is deliberately absent: it is licensed,
+# so there is no free series for the level. It reaches the dashboard as an
+# Economic Calendar release instead (2026-12-23: 92.2 against 101.6 expected).
+# ---------------------------------------------------------------------------
+
+MONTHLY_MACRO_SERIES = [
+    {
+        "key": "umich_sentiment",
+        "label": "Consumer Sentiment",
+        "series": "UMCSENT",
+        "unit": "index",
+        "source": "University of Michigan, via the St. Louis Fed",
+        "what": "A monthly survey asking households how they feel about their own finances and the economy ahead. It is a soft number - what people say, not what they spend - but it leads discretionary spending often enough to be worth watching.",
+        "trade": "Confidence is a regime gauge, not a trigger. Falling confidence alongside widening credit spreads is the combination that precedes the kind of broad risk-off move that hurts a short-premium book; falling confidence on its own, with credit calm, has historically been noise more often than signal.",
+        # Higher is better for this one.
+        "good": "up",
+    },
+    {
+        "key": "umich_infexp",
+        "label": "Inflation Expectations (1y)",
+        "series": "MICH",
+        "unit": "percent",
+        "source": "University of Michigan, via the St. Louis Fed",
+        "what": "What households expect prices to do over the next twelve months. The Fed watches it closely, because expectations that drift upward tend to become actual inflation through wage demands.",
+        "trade": "This is the consumer-survey number with the most direct line to rates. Expectations running away from target argues the Fed stays restrictive for longer, which shows up in the front end of the curve and in the fear ratio before it shows up in equities.",
+        "good": "down",
+    },
+]
+
+MONTHLY_MACRO_HISTORY = 12
+
+
+def fetch_monthly_macro(timeout=20):
+    """
+    One tile per series: latest level, the month-on-month move, and the last
+    twelve observations for a sparkline. Uses the same _fred_get path as the
+    HY spread, so it inherits that fetcher's TLS handling rather than adding
+    another way to talk to FRED.
+
+    A series that fails returns a tile carrying its error instead of being
+    dropped, so a missing number reads as missing rather than as absent.
+    """
+    tiles = []
+    for spec in MONTHLY_MACRO_SERIES:
+        tile = {k: spec[k] for k in ("key", "label", "unit", "source", "what", "trade", "good")}
+        tile.update(value=None, prior=None, change=None, as_of=None, history=[], error=None)
+        try:
+            resp = _fred_get(FRED_CSV.format(series=spec["series"]), timeout=timeout)
+            if resp.status_code != 200:
+                tile["error"] = f"HTTP {resp.status_code}"
+                tiles.append(tile)
+                continue
+            rows = _parse_fred_csv(resp.text)
+            if not rows:
+                tile["error"] = "no usable rows"
+                tiles.append(tile)
+                continue
+            tile["as_of"] = rows[-1][0]
+            tile["value"] = round(rows[-1][1], 1)
+            if len(rows) > 1:
+                tile["prior"] = round(rows[-2][1], 1)
+                tile["change"] = round(rows[-1][1] - rows[-2][1], 1)
+            tile["history"] = [{"date": d, "value": round(v, 1)}
+                               for d, v in rows[-MONTHLY_MACRO_HISTORY:]]
+        except Exception as exc:
+            tile["error"] = str(exc)
+        tiles.append(tile)
+    return tiles
+
+
 def _parse_fred_csv(text):
     """FRED CSV -> [(date, value)] in file order. FRED writes '.' for
     holidays/missing days; those rows are skipped."""

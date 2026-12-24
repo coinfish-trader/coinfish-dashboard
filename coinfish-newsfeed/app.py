@@ -214,6 +214,8 @@ CACHE_TTL = {
     "movers": 60,
     "marketcap": 300,    # market cap barely moves intraday, longer TTL than movers
     "heatmap": 120,
+    "monthly": 3600,     # UMich prints once a month; refetching it on the macro
+                          # panel's 120s cycle would be 30 wasted FRED calls an hour
     "bls_cpi": 120,       # only hit in the 8:28-11:00 ET window of a day whose CPI/PPI
                           # print is actually outstanding, and capped by _bls_budget_take()
                           # below, so a 2 min TTL stays well inside BLS's 25 req/day/IP limit
@@ -230,6 +232,7 @@ _locks = {
     "movers": threading.Lock(),
     "marketcap": threading.Lock(),
     "heatmap": threading.Lock(),
+    "monthly": threading.Lock(),
     "bls_cpi": threading.Lock(),
 }
 
@@ -458,6 +461,10 @@ def macro():
             "fear_greed": ns.fetch_fear_greed(),
         }
     data, ts = _cached("macro", CACHE_TTL["macro"], build)
+    # Monthly prints ride along in the same response but on their own cache,
+    # so the 120s macro cycle never drags FRED along behind it.
+    monthly, _ = _cached("monthly", CACHE_TTL["monthly"], ns.fetch_monthly_macro)
+    data = data | {"monthly": monthly}
     return jsonify(data | {"as_of": ts})
 
 

@@ -212,6 +212,20 @@
     align-items: flex-start;
   }
   .macro-stats-row + .macro-stats-row { margin-top: 18px; }
+  /* Monthly strip: slow prints kept out of the live rows above, because a
+     number that holds still for 30 days next to ticking yields trains the
+     eye to skip it. Separated by a rule and its own kicker. */
+  .macro-monthly-row {
+    margin-top: 18px; padding-top: 14px;
+    border-top: 1px solid rgba(255,255,255,0.08);
+  }
+  body.light-theme .macro-monthly-row { border-top-color: rgba(10,35,66,0.1); }
+  .macro-monthly-kicker {
+    display: block; font-size: 0.6rem; letter-spacing: 0.08em; text-transform: uppercase;
+    color: var(--muted); margin-bottom: 10px;
+  }
+  .macro-item .spark { display: block; margin-top: 5px; }
+  .macro-item .spark-note { font-size: 0.58rem; color: var(--muted); }
   .macro-item {
     display: flex;
     flex-direction: column;
@@ -1932,6 +1946,70 @@ function frSource(fr) {
   return text;
 }
 
+// --- monthly macro strip -----------------------------------------------
+// The value of a monthly print is its shape, not its latest figure, so each
+// tile carries a 12-month sparkline. Drawn inline rather than through
+// drawSparkline(), which is canvas-based and built around the heatmap's
+// hover lifecycle; these are static and want to survive a re-render.
+function monthlySpark(history, good) {
+  const pts = (history || []).map(h => h.value).filter(v => v !== null && v !== undefined);
+  if (pts.length < 2) return "";
+  const w = 92, h = 22, pad = 2;
+  const lo = Math.min(...pts), hi = Math.max(...pts);
+  const span = (hi - lo) || 1;
+  const x = i => pad + i * (w - 2 * pad) / (pts.length - 1);
+  const y = v => h - pad - ((v - lo) / span) * (h - 2 * pad);
+  const d = pts.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(" ");
+  // Colour by the direction that is GOOD for this series, not by sign:
+  // sentiment rising is good, inflation expectations rising is not.
+  const rising = pts[pts.length - 1] >= pts[0];
+  const helpful = (good === "down") ? !rising : rising;
+  const stroke = helpful ? "var(--green)" : "var(--red)";
+  return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true">
+    <path d="${d}" fill="none" stroke="${stroke}" stroke-width="1.5"
+          stroke-linejoin="round" stroke-linecap="round" opacity="0.9"/>
+    <circle cx="${x(pts.length - 1).toFixed(1)}" cy="${y(pts[pts.length - 1]).toFixed(1)}" r="2" fill="${stroke}"/>
+  </svg>`;
+}
+
+function monthlyValue(t) {
+  if (t.value === null || t.value === undefined) return "-";
+  return t.unit === "percent" ? `${t.value.toFixed(1)}%` : t.value.toFixed(1);
+}
+
+function monthlyChip(t) {
+  if (t.change === null || t.change === undefined) return "";
+  const helpful = (t.good === "down") ? t.change < 0 : t.change > 0;
+  const cls = t.change === 0 ? "flat" : (helpful ? "down" : "up");   // .down is green
+  const arrow = t.change > 0 ? "▲" : (t.change < 0 ? "▼" : "•");
+  const suffix = t.unit === "percent" ? "pp" : "";
+  return `<span class="bps ${cls}">${arrow} ${Math.abs(t.change).toFixed(1)}${suffix}</span>`;
+}
+
+// "2026-11-01" -> "Nov 2026"; these are monthly observations, so the day is noise.
+function monthLabel(iso) {
+  if (!iso) return "";
+  const d = new Date(iso + "T12:00:00");
+  return isNaN(d) ? iso : d.toLocaleDateString([], {month: "short", year: "numeric"});
+}
+
+function monthlyRead(t) {
+  if (t.error) return `No reading available right now (${t.error}).`;
+  const parts = [`${monthLabel(t.as_of)}: ${monthlyValue(t)}.`];
+  if (t.change !== null && t.change !== undefined && t.prior !== null) {
+    const dir = t.change > 0 ? "up" : t.change < 0 ? "down" : "flat";
+    parts.push(t.change === 0
+      ? `Unchanged from ${t.prior}.`
+      : `${dir === "up" ? "Up" : "Down"} ${Math.abs(t.change).toFixed(1)} from ${t.prior} the month before.`);
+  }
+  const pts = (t.history || []).map(h => h.value);
+  if (pts.length >= 3) {
+    const lo = Math.min(...pts), hi = Math.max(...pts);
+    parts.push(`Over the last ${pts.length} months it has run between ${lo} and ${hi}.`);
+  }
+  return parts.join(" ");
+}
+
 function yieldStampShort(y) {
   if (y.source === "treasury") return `Treasury close ${shortDate(y.as_of)}`;
   if (y.source === "close") return `last close ${quoteTime(y.as_of)}`;
@@ -1974,6 +2052,14 @@ function rateDetails(key) {
             source: sp.source === "live"
               ? `Both legs are live cash-market quotes from the same moment (${quoteTime(sp.as_of)}), which is what makes the spread and its daily change meaningful intraday.`
               : `Both legs come from Treasury's official daily curve for ${shortDate(sp.as_of)}, so the two yields are measured at the same moment. Used whenever a live quote is missing or the two legs aren't from the same moment - a live long leg against a stale short leg produces a spread that looks real and isn't.`};
+  }
+  if (key.startsWith("monthly:")) {
+    const t = (lastMacroData.monthly || []).find(x => x.key === key.slice(8));
+    if (t) {
+      return {title: t.label, value: monthlyValue(t), chip: monthlyChip(t),
+              what: t.what, read: monthlyRead(t), trade: t.trade,
+              source: `${t.source}. Published monthly, so this moves twelve times a year - the shape of the line matters more than the latest print.`};
+    }
   }
   if (key === "Fear Ratio") {
     const f = (lastMacroData.vix || {}).fear_ratio;
@@ -2172,9 +2258,30 @@ async function loadMacro() {
       </div>`;
   }
 
+  let monthlyHtml = "";
+  (j.monthly || []).forEach(t => {
+    if (t.value === null || t.value === undefined) return;
+    monthlyHtml += `
+      <div class="macro-item clickable" data-rate="monthly:${esc(t.key)}">
+        <span class="label">${esc(t.label)}</span>
+        <span class="value-row">
+          <span class="value">${esc(monthlyValue(t))}</span>
+          ${monthlyChip(t)}
+        </span>
+        ${monthlySpark(t.history, t.good)}
+        <span class="stamp spark-note">${esc(monthLabel(t.as_of))} · 12-mo trend</span>
+      </div>`;
+  });
+
   const html = fgHtml
     + (yieldsHtml ? `<div class="macro-stats-row macro-yields-row">${yieldsHtml}</div>` : "")
-    + (statsHtml ? `<div class="macro-stats-row">${statsHtml}</div>` : "");
+    + (statsHtml ? `<div class="macro-stats-row">${statsHtml}</div>` : "")
+    + (monthlyHtml
+        ? `<div class="macro-stats-row macro-monthly-row">
+             <span class="macro-monthly-kicker">Monthly · consumer &amp; inflation</span>
+             <div class="macro-stats-row" style="margin-top:0">${monthlyHtml}</div>
+           </div>`
+        : "");
   grid.innerHTML = html || '<div class="empty">Macro data unavailable.</div>';
   // Buttons/panel are rebuilt each poll. Re-apply any open selection so it doesn't blink shut.
   renderFgInfoPanel();
